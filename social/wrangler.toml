@@ -7,3 +7,8 @@ compatibility_date = "2026-09-01"
 binding = "DB"
 database_name = "saturn-social"
 database_id = "2cc8bddd-d422-4d1e-8480-c1c75c8d02b0"
+
+# my bluesky posts, written by the cron worker (posts-cron.toml), read by posts.js
+[[kv_namespaces]]
+binding = "POSTS"
+id = "bf4471780cb2437f83132e6ecc679b33"

@@ -11,11 +11,15 @@ likes and comments. everything for them lives in this folder, and none of it is 
 | `functions/api/like.js` | the like button posts here |
 | `functions/api/moderate.js` | the approve/delete page linked from new-comment emails |
 | `functions/projects/` | not social: `/projects/` is showcase at code.danieldaum.net, redirected or proxied |
-| `posts.js` | not social: my bluesky posts on `/`, `/blog/` and `/posts/`, called from `_middleware.js`. see [posts](#posts) |
+| `posts.js` | not social: my bluesky posts on `/`, `/blog/` and `/posts/`, read from kv, called from `_middleware.js`. see [posts](#posts) |
+| `posts-data.js` | loads my posts from my pds and the appview. used by the cron worker and `posts-refresh.mjs` |
+| `posts-cron.js` | cron worker: every 5 minutes, loads the posts and writes them to kv |
+| `posts-refresh.mjs` | the same, once, from my machine (`mise run social-posts-refresh`) |
 | `email.js` | email worker: turns mail sent to `reply@replies.danieldaum.net` into comments |
 | `schema.sql` | the d1 tables: `Likes`, `LikeVoters`, `Comments` |
-| `wrangler.toml` | pages config (d1 binding) |
+| `wrangler.toml` | pages config (d1 and kv bindings) |
 | `email.toml` | email worker config (d1 + send-email bindings) |
+| `posts-cron.toml` | posts cron worker config (cron trigger + kv binding) |
 | `/_routes.json` | at the site root, because pages only reads it there. the paths the functions run on |
 
 ## how it works
@@ -67,26 +71,31 @@ my bluesky posts and reposts, newest first, replies left out:
 | `/blog/` | `highlight` | the newest one as a card |
 | `/posts/` | `all` | every post, each with an id so `/posts/#<rkey>` links to it |
 
-`posts.js` reads which posts exist from my pds (`home.daum.dev`) and asks bluesky's appview for the rest: reposted and quoted text, and image thumbnails, which load from `cdn.bsky.app`. `_middleware.js` hands it the pages in `POST_PAGES`, and it writes each `[data-posts]`. whatever is inside the element in the html is the fallback.
+which posts exist comes from my pds (`home.daum.dev`); bluesky's appview fills in the rest: reposted and quoted text, and image thumbnails, which load from `cdn.bsky.app`.
 
-**it never slows the site down:**
+**the flow:**
+
+1. every 5 minutes the cron worker (`posts-cron.js`, worker `saturn-posts-cron`) loads every post: `listRecords` on my pds for posts, then reposts, one page at a time, then `getPosts` on the appview. the whole load has an 8 s timeout. a post the appview doesn't return keeps its view from the copy already in kv, so an appview outage doesn't change the site
+2. it writes `{ fetchedAt, items }` to the kv namespace `saturn-posts`, key `posts:v2`. if the pds fails or times out it writes nothing, so kv keeps the last good copy
+3. on a page, `_middleware.js` hands the pages in `POST_PAGES` to `posts.js`, which reads kv (each isolate keeps its read for 30 s) and writes each `[data-posts]`. whatever is inside the element in the html is the fallback, kept if kv is empty or can't be read, or if its copy is more than 2 days old (the pds has been down that long)
+
+**a page never calls my pds or the appview.** the pds sees about 4 requests every 5 minutes whatever the traffic. the version before refreshed from the request path on every stale hit with nothing stopping parallel refreshes, and on 2026-12-04 ~400 requests in a few seconds sent ~1,650 to the pds and used up its postgres connections.
 
 - it runs on those three pages only. every other page and file is served straight from pages, no function (`/_routes.json`)
-- the post data comes from cloudflare's cache, shared by all three pages. once it's 5 minutes old, visitors still get the cached copy and a refresh runs after the response is sent
-- only an empty cache (first visit after a deploy, or a new colo) waits, at most 800 ms. past that the page goes out with its fallback and the refresh finishes in the background
-- if the pds is down, the cached posts are kept for a day before the fallback shows
 - no js in the browser. images are lazy, sized thumbnails
 
-the micro posts version that came before had no `_routes.json`, so a function ran on every request on the site, and it waited on the pds with no limit.
+**changing it:** the pds, appview, timeout and `KV_KEY` are at the top of `posts-data.js`, `MEMO` and `MAX_AGE` at the top of `posts.js`; bump `KV_KEY` when the shape of the stored data changes, then redeploy the worker (`mise run social-posts`), refresh (`mise run social-posts-refresh`) and push. a change to `posts-data.js` needs the worker redeployed. a new page needs its path in `POST_PAGES` and `/_routes.json`. pages with images need `https://cdn.bsky.app` (and `https://video.bsky.app` for video thumbnails) in their `img-src`.
 
-**changing it:** `FRESH`, `WAIT` and `CACHE_KEY` are at the top of `posts.js`; bump `CACHE_KEY` when the shape of the cached data changes. a new page needs its path in `POST_PAGES` and `/_routes.json`. pages with images need `https://cdn.bsky.app` (and `https://video.bsky.app` for video thumbnails) in their `img-src`.
+**a new post now:** `mise run social-posts-refresh` loads the posts from this machine and writes them to kv (needs `wrangler login`). otherwise it shows within 5 minutes, plus up to 30 s for the memo and about a minute for kv to reach every location.
 
-**locally:** `mise run serve` doesn't run functions, so it shows the fallback. `mise run social-dev` shows real posts on `localhost:8788`.
+**locally:** `mise run serve` doesn't run functions, so it shows the fallback. `mise run social-dev` uses a local, empty kv, so it shows the fallback too; to see real posts there, copy them in: `wrangler kv key get posts:v2 --binding POSTS --remote > /tmp/posts.json && wrangler kv key put posts:v2 --path /tmp/posts.json --binding POSTS --local`.
 
 ## deploying
 
 - **functions:** automatic. on every push, ci (`.gitea/workflows/deploy.yaml`) runs wrangler from this folder
 - **email worker:** `mise run social-email`, only when `email.js`, `lib.js` or `email.toml` change
+- **posts cron worker:** `mise run social-posts`, only when `posts-cron.js`, `posts-data.js` or `posts-cron.toml` change. `mise run social-posts-refresh` runs it once by hand
+- **kv namespace** (once): `wrangler kv namespace create saturn-posts`, then put the id it prints in both `wrangler.toml` and `posts-cron.toml`
 - **secret:** `SOCIAL_SECRET` signs moderation links and like hashes. it's set on both the pages project and the worker:
   - `wrangler pages secret put SOCIAL_SECRET --project-name saturn`
   - `wrangler secret put SOCIAL_SECRET -c email.toml`

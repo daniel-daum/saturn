@@ -1,29 +1,19 @@
 // my bluesky posts on the site: the newest 3 on /, the newest one as a card
 // on /blog/, all of them on /posts/. my posts and reposts, newest first,
-// replies dropped. which posts exist comes from my pds; bluesky's appview
-// fills in what the pds doesn't hold (reposted and quoted text, image
-// thumbnails on bluesky's cdn). nothing here runs in the browser.
+// replies dropped. nothing here runs in the browser.
 //
-// the pages never wait on my pds. the posts come from cloudflare's cache;
-// once they're FRESH seconds old the next visitor still gets the cached copy
-// and a refresh runs after the response is sent. only an empty cache waits,
-// and never more than WAIT ms: past that the page goes out with its fallback
-// text and the refresh carries on in the background for the next visitor.
+// a page never calls my pds or the appview. the cron worker (posts-cron.js)
+// loads the posts every 5 minutes and stores them in kv; this only reads kv
+// and renders. if kv is empty or can't be read, the page keeps its fallback.
 // see README "posts"
 
-const PDS = "https://home.daum.dev";
-const DID = "did:plc:e3z5gj5iyuwgqao562bo4bdf";
-const HANDLE = "daum.dev";
-const APPVIEW = "https://public.api.bsky.app";
+import { DID, HANDLE, KV_KEY } from "./posts-data.js";
+
 const TZ = "America/Los_Angeles";
+const MEMO = 30_000; // ms, how long an isolate reuses its kv read
+const MAX_AGE = 2 * 24 * 60 * 60 * 1000; // ms, older posts in kv show the fallback instead
 
-const FRESH = 300; // seconds
-const WAIT = 800; // ms, empty cache only
-const FETCH_TIMEOUT = 8000; // ms, the background refresh
-const CACHE_KEY = "/__posts/v2"; // bump when the cached data's shape changes
-
-// the pages that show posts, and the only ones that ever cause a pds fetch.
-// each also needs its path in /_routes.json
+// the pages that show posts. each also needs its path in /_routes.json
 export const POST_PAGES = new Set(["/", "/blog/", "/posts/"]);
 
 // fills each [data-posts] on the page: "highlight" (the newest, as a card),
@@ -41,7 +31,7 @@ export async function withPosts(context) {
 
     let items = null;
     try {
-        items = await cachedItems(context);
+        items = await cachedItems(context.env);
     } catch {}
     if (items === null) return response;
 
@@ -67,96 +57,29 @@ function render(items, mode) {
 }
 
 // ---------------------------------------------------------------------------
-// cache
+// kv
 
-// every post, or null for the fallback
-async function cachedItems(context) {
-    const cache = caches.default;
-    const key = new Request(new URL(CACHE_KEY, context.request.url));
-    const hit = await cache.match(key);
-    const age = hit ? (Date.now() - Number(hit.headers.get("X-Fetched-At"))) / 1000 : Infinity;
-    if (hit && age < FRESH) return hit.json();
+let memo = { at: 0, read: null };
 
-    const refresh = loadItems(AbortSignal.timeout(FETCH_TIMEOUT)).then(async (items) => {
-        // kept a day so a pds outage serves old posts, not the fallback
-        const stored = new Response(JSON.stringify(items), {
-            headers: {
-                "Content-Type": "application/json",
-                "Cache-Control": "public, max-age=86400",
-                "X-Fetched-At": String(Date.now()),
-            },
-        });
-        await cache.put(key, stored);
-        return items;
-    });
-    context.waitUntil(refresh.catch(() => {}));
-
-    if (hit) return hit.json();
-    const timeout = new Promise((resolve) => setTimeout(() => resolve(null), WAIT));
-    return Promise.race([refresh.catch(() => null), timeout]);
+// every post, or null for the fallback. one kv read per isolate per MEMO
+async function cachedItems(env) {
+    const now = Date.now();
+    if (!memo.read || now - memo.at > MEMO) {
+        memo = { at: now, read: readData(env) };
+    }
+    const data = await memo.read;
+    // the cron hasn't stored anything for MAX_AGE: the pds has been down that long
+    if (!data || !(now - Date.parse(data.fetchedAt) < MAX_AGE)) return null;
+    return data.items;
 }
 
-// ---------------------------------------------------------------------------
-// data
-
-// every post and repost, newest first, each with the appview's copy of the
-// post (`view`, missing if the appview failed). throws if the pds can't be read
-async function loadItems(signal) {
-    const [posts, reposts] = await Promise.all([
-        listRecords("app.bsky.feed.post", signal),
-        listRecords("app.bsky.feed.repost", signal),
-    ]);
-
-    const items = [
-        ...posts
-            .filter((r) => typeof r.value?.text === "string" && !r.value.reply)
-            .map((r) => ({ rkey: rkeyOf(r.uri), uri: r.uri, createdAt: r.value.createdAt, record: r.value })),
-        ...reposts
-            .filter((r) => typeof r.value?.subject?.uri === "string")
-            .map((r) => ({ rkey: rkeyOf(r.uri), uri: r.value.subject.uri, createdAt: r.value.createdAt, repost: true })),
-    ].sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
-
-    const views = await getPosts(items.map((i) => i.uri), signal);
-    for (const item of items) item.view = views.get(item.uri);
-    return items;
-}
-
-async function listRecords(collection, signal) {
-    const records = [];
-    let cursor;
-    do {
-        const url = new URL("/xrpc/com.atproto.repo.listRecords", PDS);
-        url.searchParams.set("repo", DID);
-        url.searchParams.set("collection", collection);
-        url.searchParams.set("limit", "100");
-        if (cursor) url.searchParams.set("cursor", cursor);
-        const res = await fetch(url, { signal });
-        if (!res.ok) throw new Error(`listRecords ${collection}: ${res.status}`);
-        const page = await res.json();
-        records.push(...(page.records ?? []));
-        cursor = page.records?.length ? page.cursor : undefined;
-    } while (cursor);
-    return records;
-}
-
-// the appview's hydrated copy of each post, by uri, 25 per call. whatever
-// it returned before failing
-async function getPosts(uris, signal) {
-    const views = new Map();
+async function readData(env) {
     try {
-        for (let i = 0; i < uris.length; i += 25) {
-            const url = new URL("/xrpc/app.bsky.feed.getPosts", APPVIEW);
-            for (const uri of uris.slice(i, i + 25)) url.searchParams.append("uris", uri);
-            const res = await fetch(url, { signal });
-            if (!res.ok) break;
-            for (const view of (await res.json()).posts ?? []) views.set(view.uri, view);
-        }
-    } catch {}
-    return views;
-}
-
-function rkeyOf(uri) {
-    return uri.split("/").pop();
+        const data = await env.POSTS?.get(KV_KEY, { type: "json" });
+        return Array.isArray(data?.items) ? data : null;
+    } catch {
+        return null;
+    }
 }
 
 // ---------------------------------------------------------------------------

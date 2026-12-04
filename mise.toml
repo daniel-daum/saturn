@@ -23,6 +23,18 @@ description = "Deploy the comment email worker"
 dir = "social"
 run = ["npm ci", "wrangler deploy -c email.toml"]
 
+# mise run social-posts
+[tasks.social-posts]
+description = "Deploy the posts cron worker"
+dir = "social"
+run = ["npm ci", "wrangler deploy -c posts-cron.toml"]
+
+# mise run social-posts-refresh
+[tasks.social-posts-refresh]
+description = "Load my bluesky posts now and write them to kv, like the cron does"
+dir = "social"
+run = "node posts-refresh.mjs"
+
 # mise run highlight blog/some-post/index.html
 [tasks.highlight]
 description = "Syntax-highlight code blocks in place"
