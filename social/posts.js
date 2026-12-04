@@ -16,9 +16,8 @@ const MAX_AGE = 2 * 24 * 60 * 60 * 1000; // ms, older posts in kv show the fallb
 // the pages that show posts. each also needs its path in /_routes.json
 export const POST_PAGES = new Set(["/", "/blog/", "/posts/"]);
 
-// fills each [data-posts] on the page: "highlight" (the newest, as a card),
-// "all", or a number. what's inside it is the fallback, kept if the pds
-// can't be read
+// fills each [data-posts] on the page: "all" or a number of the newest.
+// what's inside it is the fallback, kept if the pds can't be read
 export async function withPosts(context) {
     const { request } = context;
 
@@ -51,7 +50,6 @@ export async function withPosts(context) {
 
 function render(items, mode) {
     if (items.length === 0) return `<p class="meta">nothing posted yet.</p>`;
-    if (mode === "highlight") return renderHighlight(items[0]);
     const shown = mode === "all" ? items : items.slice(0, Number(mode) || 3);
     return shown.map(renderItem).join("\n");
 }
@@ -113,44 +111,6 @@ function renderItem(item) {
 
     lines.push(`</article>`);
     return lines.join("\n");
-}
-
-// the newest post on /blog/: a small card, text only, linking to it on /posts/
-function renderHighlight(item) {
-    const record = item.repost ? item.view?.record : item.record;
-    const who = item.repost ? `${item.view?.author?.displayName || item.view?.author?.handle || ""}: ` : "";
-    const extras = attachments(item.view?.embed);
-    const text = record?.text?.trim() || extras.join(", ") || "view post";
-    return [
-        `<a class="post-card" href="/posts/#${esc(item.rkey)}">`,
-        `    <span class="post-card-meta">`,
-        `        <span>${item.repost ? "&#8635; reposted" : "@" + HANDLE}</span>`,
-        `        <time datetime="${esc(item.createdAt)}">${formatDate(item.createdAt)}</time>`,
-        `    </span>`,
-        `    <span class="post-card-text">${escText(who + text)}</span>`,
-        extras.length ? `    <span class="post-card-extra">${escText(extras.join(" · "))}</span>` : null,
-        `</a>`,
-    ].filter((l) => l !== null).join("\n");
-}
-
-// "2 images", "video", "link", "quote"
-function attachments(embed) {
-    switch (embed?.$type) {
-        case "app.bsky.embed.images#view": {
-            const n = embed.images?.length || 0;
-            return n ? [n === 1 ? "1 image" : `${n} images`] : [];
-        }
-        case "app.bsky.embed.video#view":
-            return ["video"];
-        case "app.bsky.embed.external#view":
-            return ["link"];
-        case "app.bsky.embed.record#view":
-            return ["quote"];
-        case "app.bsky.embed.recordWithMedia#view":
-            return [...attachments(embed.media), "quote"];
-        default:
-            return [];
-    }
 }
 
 // text, then whatever is attached. with no appview copy, attachments are a link

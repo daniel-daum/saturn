@@ -9,7 +9,7 @@
         />
         <meta
             http-equiv="Content-Security-Policy"
-            content="default-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' https://assets.danieldaum.net; media-src 'self' https://assets.danieldaum.net;"
+            content="default-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' https://assets.danieldaum.net https://cdn.bsky.app https://video.bsky.app; media-src 'self' https://assets.danieldaum.net;"
         />
         <meta name="referrer" content="strict-origin-when-cross-origin" />
         <link
@@ -108,11 +108,11 @@
                 </p>
             </header>
 
-            <!-- POSTS: my newest bluesky post as a card, filled at the edge
+            <!-- POSTS: my newest bluesky post, filled at the edge
                  by social/posts.js. what's inside [data-posts] is the fallback -->
             <section aria-labelledby="blog-posts">
                 <h2 class="section-label" id="blog-posts">posts</h2>
-                <div data-posts="highlight">
+                <div class="post-feed" data-posts="1">
                     <p class="meta">
                         posts are on
                         <a href="https://bsky.app/profile/daum.dev">bluesky</a>.

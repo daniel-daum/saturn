@@ -1512,9 +1512,20 @@ nav p {
 .post-item-video img {
     width: auto;
     height: auto;
-    max-height: 26rem;
+    max-height: 18rem;
     border: 1px solid var(--borders);
     border-radius: 2px;
+}
+
+/* one image sits centred, so the height cap doesn't leave empty space on
+   one side */
+.post-item-media:not(.post-item-media--grid) {
+    display: flex;
+    justify-content: center;
+}
+
+.post-item-media:not(.post-item-media--grid) img {
+    max-width: 100%;
 }
 
 /* two or more: a cropped grid, two across */
@@ -1659,46 +1670,6 @@ nav p {
 
 .post-feed > .post-item:last-child:not(:target) {
     padding-bottom: 0.25rem;
-}
-
-/* the newest post on /blog/: a small panel, set apart from the list
-   under it */
-.post-card {
-    display: flex;
-    flex-direction: column;
-    gap: 0.5rem;
-    padding: 1rem 1.25rem;
-    border: 1px solid var(--borders);
-    background-color: var(--surface);
-    transition: border-color 150ms ease;
-}
-
-.post-card:hover {
-    border-color: var(--accent);
-}
-
-.post-card-meta {
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: space-between;
-    gap: 0.25rem 1rem;
-}
-
-.post-card-meta,
-.post-card-extra {
-    font-size: 0.72rem;
-    letter-spacing: 0.08em;
-    color: var(--text-secondary);
-}
-
-.post-card-text {
-    color: var(--text-headings);
-    font-size: 0.9375rem;
-    line-height: 1.6;
-    display: -webkit-box;
-    -webkit-box-orient: vertical;
-    -webkit-line-clamp: 4;
-    overflow: hidden;
 }
 
 /* "all posts ->" under the posts on / and /blog/ */
@@ -2886,9 +2857,7 @@ footer nav a,
 .id-row dt,
 .post-item-time,
 .post-item-reply,
-.post-item-label,
-.post-card-meta,
-.post-card-extra {
+.post-item-label {
     text-transform: uppercase;
 }
 
